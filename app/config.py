@@ -41,14 +41,12 @@ class Settings(BaseSettings):
 
     # AI Configuration
     GOOGLE_GENAI_USE_VERTEXAI: bool = True
-    GOOGLE_CLOUD_PROJECT: str = "project-1b52589d-0827-46ab-9be"
+    GOOGLE_CLOUD_PROJECT: str = "bolo-516319"
     GOOGLE_CLOUD_LOCATION: str = "global"
     GEMINI_API_KEY: str = ""
 
-    # Single-pass Multimodal Gemini Model (with STAGE1/STAGE2 aliases for backward compatibility)
+    # Single-pass Multimodal Gemini Model
     GEMINI_MODEL: str = "gemini-4-hydrogen"
-    STAGE1_MODEL: str = "gemini-4-hydrogen"
-    STAGE2_MODEL: str = "gemini-4-hydrogen"
 
     # Default Mock Auth (non-production only)
     DEFAULT_USER_EMAIL: str = "testuser@example.com"

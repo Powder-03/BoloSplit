@@ -1,6 +1,5 @@
 """Pydantic schemas for single-pass multimodal AI extraction and ledger resolution."""
 
-from decimal import Decimal
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -214,37 +213,5 @@ class StageOneOutput(BaseModel):
     )
 
 
-# Backward-compatible aliases for tests and external callers
+# Backward-compatible alias for tests and external callers
 VoiceExtractionOutput = StageOneOutput
-
-
-class ResolvedSplit(BaseModel):
-    """Backward-compatible resolved split item."""
-
-    user_id: str | None = None
-    raw_name: str
-    owed_amount: Decimal
-    is_payer: bool = False
-
-
-class StageTwoResolution(BaseModel):
-    """Backward-compatible resolution model."""
-
-    action_type: str = "UPDATE"
-    group_id: str | None = None
-    target_record_id: str | None = None
-    target_source: str | None = "verified"
-    confidence: str = "HIGH"
-    ambiguous_candidate_ids: list[str] = Field(default_factory=list)
-    description: str = ""
-    amount: Decimal = Decimal("0.00")
-    currency: str = "INR"
-    payer_user_id: str | None = None
-    payer_name: str | None = None
-    payee_user_id: str | None = None
-    payee_name: str | None = None
-    resolved_splits: list[ResolvedSplit] = Field(default_factory=list)
-    expense_date_iso: str | None = None
-    category: str | None = "general"
-    spoken_confirmation: str | None = None
-    clarification_question: str | None = None

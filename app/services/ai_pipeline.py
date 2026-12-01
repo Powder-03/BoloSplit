@@ -1,6 +1,7 @@
 """AI Pipeline: Single-Pass Multimodal Direct-to-Ledger Voice Execution Engine."""
 
 import json
+import logging
 import re
 import uuid
 import zoneinfo
@@ -25,7 +26,6 @@ from app.schemas.ai import (
     IntentType,
     SplitTypeHint,
     StageOneOutput,
-    StageTwoResolution,
 )
 from app.schemas.ledger import ExpenseRead, SelfExpenseRead
 from app.schemas.settlement import SettlementRead
@@ -44,6 +44,7 @@ from app.services.ledger_service import (
     recalculate_splits_on_amount_change,
 )
 
+logger = logging.getLogger(__name__)
 IST = zoneinfo.ZoneInfo("Asia/Kolkata")
 SELF_TOKENS = {"me", "myself", "i", "maine", "mera"}
 ALL_GROUP_TOKENS = {"all", "sab", "everyone", "group"}
@@ -1219,8 +1220,6 @@ async def process_voice_pipeline(
     - Only queries `get_user_balances` when `intent == GET`.
     - Handles CREATE, MULTI_CREATE, SETTLE, GET, UPDATE, and DELETE deterministically.
     """
-    client = get_genai_client()
-
     user_directory = await get_user_directory(session, user)
     user_groups = await get_user_groups_context(session, user)
 
@@ -1309,8 +1308,9 @@ async def process_voice_pipeline(
         contents = context_header + f"Voice Command: {command_text}"
 
     try:
+        client = get_genai_client()
         stage1_response = await client.aio.models.generate_content(
-            model=settings.STAGE1_MODEL,
+            model=settings.GEMINI_MODEL,
             contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=STAGE_1_SYSTEM_PROMPT,
@@ -1321,6 +1321,7 @@ async def process_voice_pipeline(
         )
         raw_text = (stage1_response.text or "").strip()
     except Exception:
+        logger.exception("Gemini generate_content failed for model=%s", settings.GEMINI_MODEL)
         return _voice_rejection(
             "AI_SERVICE_ERROR",
             "Couldn't process voice command right now. Please speak again clearly.",
@@ -1343,6 +1344,7 @@ async def process_voice_pipeline(
     try:
         stage1_output = StageOneOutput.model_validate_json(raw_text)
     except Exception:
+        logger.warning("Failed to parse Gemini response as StageOneOutput: %r", raw_text[:300])
         return _voice_rejection(
             "UNCLEAR_AUDIO",
             "Sound was not clear. Please speak again clearly.",
@@ -1492,8 +1494,8 @@ async def process_voice_pipeline(
             action_type=action_str,
         )
 
-    # Deterministic single-candidate short-circuit when not explicitly marked complex
-    if len(all_cands) == 1 and not stage1_output.is_complex:
+    # Deterministic single-candidate resolution (single-pass pipeline, no second LLM invocation)
+    if len(all_cands) == 1:
         only_res = await _apply_update_or_delete(
             session=session,
             user=user,
@@ -1507,133 +1509,23 @@ async def process_voice_pipeline(
         )
         if only_res is not None:
             return only_res
-
-    # Stage 2 Disambiguation when 2+ candidates exist or is_complex=True
-    try:
-        stage2_context = {
-            "stage1_extraction": stage1_output.model_dump(),
-            "candidate_shared_expenses": [
-                {
-                    "id": str(e.id),
-                    "source": "shared",
-                    "description": e.description,
-                    "amount": float(e.amount),
-                    "date": e.expense_date.isoformat(),
-                    "category": e.category,
-                    "payer_id": str(e.payer_id),
-                }
-                for e in shared_cands
-            ],
-            "candidate_self_expenses": [
-                {
-                    "id": str(se.id),
-                    "source": "self",
-                    "description": se.description,
-                    "amount": float(se.amount),
-                    "date": se.expense_date.isoformat(),
-                    "category": se.category,
-                }
-                for se in self_cands
-            ],
-        }
-        stage2_response = await client.aio.models.generate_content(
-            model=settings.STAGE2_MODEL,
-            contents=json.dumps(stage2_context),
-            config=types.GenerateContentConfig(
-                system_instruction=(
-                    "Match the user's UPDATE or DELETE intent against the candidate expenses. "
-                    "If exactly 1 candidate matches with HIGH confidence, return its target_record_id. "
-                    "If 2+ candidates conflict, set confidence='AMBIGUOUS' and list ambiguous_candidate_ids."
-                ),
-                response_mime_type="application/json",
-                response_schema=StageTwoResolution,
-                temperature=0.1,
-            ),
-        )
-        stage2_output = StageTwoResolution.model_validate_json(stage2_response.text or "")
-    except Exception:
-        if len(all_cands) == 1:
-            only_res = await _apply_update_or_delete(
-                session=session,
-                user=user,
-                action_type=action_str,
-                target_id=all_cands[0].id,
-                new_description=new_desc,
-                new_amount=new_amt,
-                new_category=new_cat,
-                spoken_confirmation=stage1_output.spoken_confirmation,
-                new_expense_date=new_dt,
-            )
-            if only_res:
-                return only_res
-        opts = ", ".join(f"{c.description} (₹{c.amount})" for c in all_cands[:3])
-        msg = f"Found multiple matching expenses ({opts}). Which one would you like to {action_str.lower()}?"
-        return VoiceIngestResponse(
-            status="AMBIGUOUS",
+        return _voice_rejection(
+            "LOW_CONFIDENCE",
+            "Couldn't find that expense to modify. Please speak again clearly.",
             action_type=action_str,
-            count=0,
-            spoken_confirmation=msg,
-            is_ambiguous=True,
-            clarification_prompt=msg,
-            error_code="AMBIGUOUS_CANDIDATE",
         )
 
-    stage2_conf = (stage2_output.confidence or "HIGH").strip().upper()
-    if stage2_conf == "AMBIGUOUS" or len(stage2_output.ambiguous_candidate_ids) >= 2:
-        msg = (
-            stage2_output.clarification_question
-            or "Found multiple matching records. Please specify which one you mean."
-        )
-        return VoiceIngestResponse(
-            status="AMBIGUOUS",
-            action_type=stage2_output.action_type,
-            count=0,
-            spoken_confirmation=stage2_output.spoken_confirmation or msg,
-            is_ambiguous=True,
-            clarification_prompt=msg,
-            error_code="AMBIGUOUS_CANDIDATE",
-        )
-
-    if stage2_conf != "HIGH" or stage2_output.action_type == "CLARIFICATION_REQUIRED":
-        msg = (
-            stage2_output.clarification_question
-            or stage2_output.spoken_confirmation
-            or "Sound or details were not clear enough. Please speak again clearly."
-        )
-        return _voice_rejection("LOW_CONFIDENCE", msg, action_type=stage2_output.action_type)
-
-    if stage2_output.target_record_id:
-        try:
-            target_id = uuid.UUID(stage2_output.target_record_id)
-            valid_ids = {c.id for c in all_cands}
-            if target_id in valid_ids:
-                s2_dt = (
-                    resolve_expense_date(stage2_output.expense_date_iso)
-                    if stage2_output.expense_date_iso
-                    else new_dt
-                )
-                applied = await _apply_update_or_delete(
-                    session=session,
-                    user=user,
-                    action_type=stage2_output.action_type,
-                    target_id=target_id,
-                    new_description=stage2_output.description or new_desc,
-                    new_amount=stage2_output.amount if stage2_output.amount > 0 else new_amt,
-                    new_category=stage2_output.category or new_cat,
-                    spoken_confirmation=stage2_output.spoken_confirmation,
-                    new_expense_date=s2_dt,
-                )
-                if applied is not None:
-                    return applied
-        except ValueError:
-            pass
-
-    return _voice_rejection(
-        "LOW_CONFIDENCE",
-        stage2_output.clarification_question
-        or stage2_output.spoken_confirmation
-        or "Couldn't find that expense to modify. Please speak again clearly.",
-        action_type=stage2_output.action_type,
+    # Multiple DB candidates matched: prompt user for disambiguation
+    opts = ", ".join(f"{c.description} (₹{c.amount})" for c in all_cands[:3])
+    msg = f"Found multiple matching expenses ({opts}). Which one would you like to {action_str.lower()}?"
+    return VoiceIngestResponse(
+        status="AMBIGUOUS",
+        action_type=action_str,
+        count=0,
+        spoken_confirmation=msg,
+        is_ambiguous=True,
+        clarification_prompt=msg,
+        error_code="AMBIGUOUS_CANDIDATE",
     )
 
 

@@ -23,10 +23,8 @@ from app.schemas.ai import (
     IntentType,
     PercentageSplitItem,
     SettleExtraction,
-    ShareSplitItem,
     SplitTypeHint,
     StageOneOutput,
-    StageTwoResolution,
 )
 
 TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
@@ -371,7 +369,7 @@ async def test_settle_unknown_friend_does_not_pick_balance_fallback(client_with_
 
 
 @pytest.mark.asyncio
-async def test_stage2_medium_confidence_is_blocked(client_with_user):
+async def test_update_medium_confidence_is_blocked(client_with_user):
     client, caller, session = client_with_user
 
     seed = await client.post(
@@ -383,31 +381,20 @@ async def test_stage2_medium_confidence_is_blocked(client_with_user):
 
     mock_s1 = StageOneOutput(
         intent=IntentType.UPDATE,
-        confidence="HIGH",
-        is_complex=True,
-        items=[ExtractedItem(description="Dinner", amount=450.0, scope="SELF", participants_raw=["me"])],
-    )
-    mock_s2 = StageTwoResolution(
-        action_type="UPDATE",
-        target_record_id=seed_id,
-        target_source="self",
         confidence="MEDIUM",
-        description="Dinner",
-        amount=Decimal("450.00"),
-        clarification_question="Not sure which dinner expense you meant. Please speak again.",
+        items=[ExtractedItem(description="Dinner", amount=450.0, scope="SELF", participants_raw=["me"])],
+        spoken_confirmation="Not sure which dinner expense you meant. Please speak again.",
     )
     mock_client = MagicMock()
-
-    async def mock_gen(model, **kwargs):
-        if "flash" in model:
-            return MagicMock(text=mock_s1.model_dump_json())
-        return MagicMock(text=mock_s2.model_dump_json())
-
-    mock_client.aio.models.generate_content = AsyncMock(side_effect=mock_gen)
+    mock_client.aio.models.generate_content = AsyncMock(
+        return_value=MagicMock(text=mock_s1.model_dump_json())
+    )
 
     with patch("app.services.ai_pipeline.get_genai_client", return_value=mock_client):
         resp = await client.post("/voice/text", json={"text": "Update dinner to 450"})
 
+    assert mock_client.aio.models.generate_content.call_count == 1
+    assert mock_client.aio.models.generate_content.call_args.kwargs["model"] == "gemini-4-hydrogen"
     assert resp.status_code == 200
     assert resp.json()["status"] == "ERROR"
     assert resp.json()["error_code"] == "LOW_CONFIDENCE"

@@ -18,11 +18,9 @@ from app.schemas.ai import (
     ExtractedItem,
     IntentType,
     PercentageSplitItem,
-    ResolvedSplit,
     SettleExtraction,
     SplitTypeHint,
     StageOneOutput,
-    StageTwoResolution,
 )
 
 # In-memory SQLite for high-speed, isolated unit and integration testing
@@ -177,38 +175,19 @@ async def test_direct_voice_splitwise_flow(test_client: AsyncClient, test_db_ses
         spoken_confirmation="Added ₹500 to Goa Trip. Your share is ₹100, Sahaj & Alex owe ₹200 each.",
     )
 
-    mock_stage2_pct = StageTwoResolution(
-        action_type="CREATE",
-        group_id=str(group_id),
-        description="Goa Resort Lunch",
-        amount=Decimal("500.00"),
-        currency="INR",
-        resolved_splits=[
-            ResolvedSplit(raw_name="Satendra Patel", owed_amount=Decimal("100.00"), is_payer=True),
-            ResolvedSplit(user_id=str(sahaj_id), raw_name="Sahaj", owed_amount=Decimal("200.00")),
-            ResolvedSplit(user_id=str(alex_id), raw_name="Alex", owed_amount=Decimal("200.00")),
-        ],
-        spoken_confirmation="Added ₹500 to Goa Trip. Your share is ₹100, Sahaj & Alex owe ₹200 each.",
-    )
-
     mock_client = MagicMock()
-
-    async def mock_gen_content(*args, **kwargs):
-        model = kwargs.get("model", "")
-        res = MagicMock()
-        if "flash" in model:
-            res.text = mock_stage1_pct.model_dump_json()
-        else:
-            res.text = mock_stage2_pct.model_dump_json()
-        return res
-
-    mock_client.aio.models.generate_content = AsyncMock(side_effect=mock_gen_content)
+    mock_client.aio.models.generate_content = AsyncMock(
+        return_value=MagicMock(text=mock_stage1_pct.model_dump_json())
+    )
 
     with patch("app.services.ai_pipeline.get_genai_client", return_value=mock_client):
         voice_resp = await test_client.post(
             "/voice/text",
             json={"text": "Add 500 to Goa Trip group and split 20% to me, 40% to Sahaj, and 40% to Alex"},
         )
+
+    assert mock_client.aio.models.generate_content.call_count == 1
+    assert mock_client.aio.models.generate_content.call_args.kwargs["model"] == "gemini-4-hydrogen"
 
     assert voice_resp.status_code == 200
     voice_data = voice_resp.json()

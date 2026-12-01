@@ -18,7 +18,6 @@ from app.schemas.ai import (
     CandidateSearchQuery,
     IntentType,
     StageOneOutput,
-    StageTwoResolution,
 )
 
 TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
@@ -86,38 +85,23 @@ async def test_ambiguous_candidate_conflict_resolution(client_with_two_candidate
 
     mock_stage1 = StageOneOutput(
         intent=IntentType.UPDATE,
-        is_complex=True,
         search_query=CandidateSearchQuery(description_keywords=["petrol"]),
     )
 
-    # Stage 2 flags ambiguity between exp1 and exp2
-    mock_stage2 = StageTwoResolution(
-        action_type="UPDATE",
-        confidence="AMBIGUOUS",
-        ambiguous_candidate_ids=[str(exp1.id), str(exp2.id)],
-        description="Petrol",
-        amount=Decimal("600.00"),
-        clarification_question="Found two petrol expenses (₹500 and ₹800). Which one would you like to update?",
-        spoken_confirmation="Aapke do petrol bills hain, kaunsa update karna hai?",
-    )
-
     mock_genai_client = MagicMock()
-
-    async def mock_gen(model, **kwargs):
-        res = MagicMock()
-        if "flash" in model:
-            res.text = mock_stage1.model_dump_json()
-        else:
-            res.text = mock_stage2.model_dump_json()
-        return res
-
-    mock_genai_client.aio.models.generate_content = AsyncMock(side_effect=mock_gen)
+    mock_genai_client.aio.models.generate_content = AsyncMock(
+        return_value=MagicMock(text=mock_stage1.model_dump_json())
+    )
 
     with patch("app.services.ai_pipeline.get_genai_client", return_value=mock_genai_client):
         resp = await client.post("/voice/text", json={"text": "Update yesterday's petrol to 600"})
 
+    assert mock_genai_client.aio.models.generate_content.call_count == 1
+    assert mock_genai_client.aio.models.generate_content.call_args.kwargs["model"] == "gemini-4-hydrogen"
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "AMBIGUOUS"
     assert data["is_ambiguous"] is True
-    assert "Found two petrol expenses" in data["clarification_prompt"]
+    assert data["error_code"] == "AMBIGUOUS_CANDIDATE"
+    assert "Petrol bunk HP" in data["clarification_prompt"]
+    assert "Petrol bunk IndianOil" in data["clarification_prompt"]

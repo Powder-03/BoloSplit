@@ -20,12 +20,10 @@ services:
       - key: GOOGLE_GENAI_USE_VERTEXAI
         value: "true"
       - key: GOOGLE_CLOUD_PROJECT
-        value: project-1b52589d-0827-46ab-9be
+        value: bolo-516319
       - key: GOOGLE_CLOUD_LOCATION
         value: global
       - key: GEMINI_MODEL
-        value: gemini-4-hydrogen
-      - key: STAGE1_MODEL
         value: gemini-4-hydrogen
       - key: FIREBASE_PROJECT_ID
         value: bolosplit-274e0
